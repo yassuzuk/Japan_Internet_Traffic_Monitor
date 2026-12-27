@@ -1,0 +1,928 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KDDI (AS2516) リアルタイム・トラフィック監視ダッシュボード</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap');
+        body {
+            font-family: 'Inter', 'Noto Sans JP', sans-serif;
+            background-color: #050a14;
+            color: #e2e8f0;
+        }
+        .mono {
+            font-family: 'JetBrains Mono', monospace;
+        }
+        .glass {
+            background: rgba(13, 22, 41, 0.78);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(56, 189, 248, 0.16);
+        }
+        @keyframes float {
+            0%, 100% { transform: translateY(0px); }
+            50% { transform: translateY(-6px); }
+        }
+        @keyframes shake {
+            0%, 100% { transform: translate(0, 0) rotate(0deg); }
+            25% { transform: translate(-3px, 1px) rotate(-4deg); }
+            50% { transform: translate(3px, -1px) rotate(4deg); }
+            75% { transform: translate(-2px, -2px) rotate(-2deg); }
+        }
+        .ai-float { animation: float 3s ease-in-out infinite; }
+        .ai-shake { animation: shake 0.35s ease-in-out infinite; }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+    <!-- 緊急通知トースト -->
+    <div id="alertToast" class="fixed top-20 right-4 z-50 hidden max-w-sm w-full glass border-rose-500/80 bg-rose-950/90 rounded-2xl p-4 shadow-2xl shadow-rose-950/80 transition-all">
+        <div class="flex items-start gap-3">
+            <div class="text-2xl leading-none">🚨</div>
+            <div class="flex-1 min-w-0">
+                <div class="flex items-center justify-between gap-2">
+                    <h4 id="toastTitle" class="text-xs font-bold text-rose-300 tracking-wide uppercase">緊急アラート検知</h4>
+                    <button id="closeToastBtn" class="text-slate-400 hover:text-white text-sm leading-none">&times;</button>
+                </div>
+                <p id="toastMessage" class="text-xs text-white mt-1 leading-relaxed">異常を検知しました。</p>
+                <div class="mt-3 flex items-center gap-2">
+                    <button id="aiFixBtn" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold transition">AIに復旧を指示</button>
+                    <button id="toastIgnoreBtn" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] transition">閉じる</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 動作仕様モーダル -->
+    <div id="specModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+        <div class="glass max-w-2xl w-full max-h-[85vh] overflow-y-auto rounded-2xl border border-cyan-500/40 p-6 shadow-2xl">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+                <div>
+                    <h3 class="text-base font-bold text-white">アプリの動作仕様書</h3>
+                    <p class="text-xs text-cyan-400">KDDI (AS2516) 監視ダッシュボード / AI監視員 NET-MARIO</p>
+                </div>
+                <button id="closeSpecBtn" class="text-slate-400 hover:text-white text-2xl leading-none">&times;</button>
+            </div>
+
+            <div class="space-y-4 text-xs text-slate-300 leading-relaxed">
+                <div class="bg-indigo-950/40 border border-indigo-500/30 rounded-xl p-3.5">
+                    <h4 class="text-indigo-300 font-bold mb-1.5">00. 実データ連携仕様（RIPEstat API）と制限事項</h4>
+                    <ul class="list-disc pl-5 space-y-1">
+                        <li>上部の「KDDI (AS2516) BGP経路数」は <strong>RIPEstat API</strong> から取得する本物の公開実データです（1分ごとに自動再取得・手動更新時は60秒カウントダウンリセット）。</li>
+                        <li><strong>観測元と対象範囲</strong>: 特定の1拠点（東京や大阪など）ではなく、欧州のIP管理団体 <strong>RIPE NCC</strong> が世界中に配置している数百台のBGP観測ルーター（RIS: Routing Information Service）から集約された、<strong>KDDI (AS2516) 全体のグローバル合計値</strong>です。</li>
+                        <li>前回取得時より合計経路数が減少した場合、前回比バッジが赤色（<code>-N</code>）に変わり、AI監視員 <strong>NET-MARIO</strong> が自動で緊急通知・ログ記録を行います。</li>
+                        <li><strong>※制限事項</strong>: 実際に大規模な障害・リンク断が起きた際に経路数が減ったこと自体は検知できますが、KDDI内部データ（非公開）がないため、<strong>どの地域・どの回線かまでは実データでは特定できません</strong>。</li>
+                    </ul>
+                </div>
+
+                <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5">
+                    <h4 class="text-cyan-300 font-bold mb-1.5">01. トポロジーマップ仕様（疑似データ）</h4>
+                    <ul class="list-disc pl-5 space-y-1">
+                        <li>KDDI（AS2516）の国内バックボーン・主要データセンター・海底ケーブル陸揚げ局の<strong>全11拠点</strong>を可視化しています。</li>
+                        <li><strong>実線（青）</strong>は国内幹線、<strong>破線（紫）</strong>は海底ケーブル・国際陸揚げルートを表します。</li>
+                        <li>マップ上の拠点や一覧テーブルの行をクリックすると、下部の詳細バーに該当拠点の役割・流量・遅延（RTT）を表示します。</li>
+                    </ul>
+                </div>
+
+                <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5">
+                    <h4 class="text-cyan-300 font-bold mb-1.5">02. リアルタイム更新 & KPI・グラフ（疑似データ）</h4>
+                    <ul class="list-disc pl-5 space-y-1">
+                        <li>1秒周期で各拠点のスループット・遅延・パケットロス率を再計算し、KPIカードと直近30秒の折れ線グラフに反映します。</li>
+                        <li>トラフィック種別（動画配信、Web、クラウド等）の比率をドーナツチャートで常時更新します。</li>
+                    </ul>
+                </div>
+
+                <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5">
+                    <h4 class="text-amber-300 font-bold mb-1.5">03. 障害テストボタン時の挙動（疑似データ）</h4>
+                    <ul class="list-disc pl-5 space-y-1">
+                        <li><strong>DDoSスパイク</strong>: ランダムな1拠点が赤く点滅し、パケット速度が2.4倍に急上昇。遅延・パケットロス率が大幅に悪化します。</li>
+                        <li><strong>リンク断</strong>: ランダムな1本の回線が灰色の点線＋赤い「×」マークになり、その区間のパケットが停止。両端拠点の遅延とロス率が上昇します。</li>
+                        <li><strong>輻輳発生</strong>: ランダムな1本の回線がオレンジ色に強調表示され、パケットが低速化（渋滞）。両端拠点の遅延と使用率が上昇します。</li>
+                        <li><strong>全復旧</strong>: すべての障害テストを解除し、通常状態に戻します。</li>
+                    </ul>
+                </div>
+
+                <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5">
+                    <h4 class="text-emerald-300 font-bold mb-1.5">04. AI監視員 NET-MARIO の動作</h4>
+                    <ul class="list-disc pl-5 space-y-1">
+                        <li><strong>通常時</strong>: 画面右下で元気にパトロールしながら、定期的に監視状況や実データ取得結果を吹き出しで報告します。</li>
+                        <li><strong>異常時（実データ減少 または テスト障害）</strong>: 驚いた表情になって振動し、吹き出し・右上トースト通知・NOCログで警告を出します。</li>
+                    </ul>
+                </div>
+            </div>
+
+            <div class="mt-5 pt-3 border-t border-slate-800 flex justify-end">
+                <button id="closeSpecFooterBtn" class="px-4 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition">閉じる</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- AI監視員 NET-MARIO ウィジェット -->
+    <div class="fixed bottom-4 right-4 z-40 flex items-end gap-3 pointer-events-none">
+        <div id="aiBubble" class="pointer-events-auto max-w-[230px] sm:max-w-[260px] glass rounded-2xl rounded-br-none px-3.5 py-2.5 border-cyan-400/50 shadow-xl transition-all">
+            <div class="flex items-center justify-between gap-2 mb-1">
+                <span class="text-[10px] font-bold tracking-wider text-cyan-300 uppercase">NET-MARIO · AI監視員</span>
+                <span id="aiStatusDot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+            </div>
+            <p id="aiSpeech" class="text-xs text-slate-100 leading-snug">マンマミーア！AS2516の全11拠点、今日もバッチリ順調だぞ！</p>
+        </div>
+
+        <div id="aiAvatarWrap" class="pointer-events-auto w-20 h-20 rounded-full glass border-2 border-red-500/70 bg-slate-900/90 flex items-center justify-center shadow-2xl ai-float cursor-pointer" title="NET-MARIO（クリックで状態チェック）">
+            <svg viewBox="0 0 100 100" class="w-16 h-16">
+                <!-- 帽子 -->
+                <path d="M22 38 C22 18, 78 18, 78 38 Z" fill="#e52521"/>
+                <ellipse cx="50" cy="39" rx="30" ry="7" fill="#c41a16"/>
+                <circle cx="50" cy="27" r="9" fill="#ffffff"/>
+                <text x="50" y="31" text-anchor="middle" font-size="11" font-weight="900" fill="#e52521" font-family="Arial, sans-serif">N</text>
+                <!-- 顔 -->
+                <circle cx="50" cy="54" r="19" fill="#fbd3a9"/>
+                <!-- 耳 -->
+                <circle cx="30" cy="54" r="5" fill="#fbd3a9"/>
+                <circle cx="70" cy="54" r="5" fill="#fbd3a9"/>
+                <!-- 目（通常） -->
+                <g id="eyesNormal">
+                    <ellipse cx="43" cy="50" rx="3" ry="4.5" fill="#0ea5e9"/>
+                    <ellipse cx="43" cy="50" rx="1.6" ry="2.8" fill="#0f172a"/>
+                    <ellipse cx="57" cy="50" rx="3" ry="4.5" fill="#0ea5e9"/>
+                    <ellipse cx="57" cy="50" rx="1.6" ry="2.8" fill="#0f172a"/>
+                </g>
+                <!-- 目（異常） -->
+                <g id="eyesAlert" class="hidden">
+                    <path d="M39 46 L47 54 M47 46 L39 54" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round"/>
+                    <path d="M53 46 L61 54 M61 46 L53 54" stroke="#ef4444" stroke-width="2.5" stroke-linecap="round"/>
+                </g>
+                <!-- 鼻 -->
+                <ellipse cx="50" cy="57" rx="6.5" ry="5" fill="#f7bc85" stroke="#d99a62" stroke-width="0.6"/>
+                <!-- ヒゲ -->
+                <path d="M34 61 Q42 66 50 61 Q58 66 66 61 Q62 69 50 66 Q38 69 34 61 Z" fill="#2b1b12"/>
+                <!-- 口（異常時） -->
+                <ellipse id="mouthAlert" class="hidden" cx="50" cy="69" rx="5" ry="3.5" fill="#7f1d1d"/>
+                <!-- オーバーオール -->
+                <path d="M26 74 Q50 70 74 74 L78 96 L22 96 Z" fill="#e52521"/>
+                <path d="M33 74 L33 96 L67 96 L67 74 L59 74 L59 82 L41 82 L41 74 Z" fill="#1d4ed8"/>
+                <circle cx="37" cy="80" r="2.8" fill="#facc15"/>
+                <circle cx="63" cy="80" r="2.8" fill="#facc15"/>
+            </svg>
+        </div>
+    </div>
+
+    <!-- ヘッダー（レスポンシブ対応） -->
+    <header class="glass sticky top-0 z-30 border-b border-cyan-500/20">
+        <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3 min-w-0">
+                <div class="w-9 h-9 shrink-0 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-lg shadow-cyan-500/25">
+                    <span class="font-bold text-white text-sm mono">AS</span>
+                </div>
+                <div class="min-w-0">
+                    <h1 class="text-sm sm:text-base font-bold text-white truncate">KDDI (AS2516) リアルタイム・トラフィック監視</h1>
+                    <p class="text-[11px] text-cyan-400/90 truncate">国内バックボーン / 海底ケーブル &amp; RIPEstat 実データ監視</p>
+                </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <button id="specBtn" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-xs font-semibold whitespace-nowrap shrink-0 transition">
+                    動作仕様
+                </button>
+                <button id="ddosBtn" class="px-3 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition">
+                    DDoSスパイク
+                </button>
+                <button id="linkDownBtn" class="px-3 py-1.5 rounded-lg bg-slate-600 hover:bg-slate-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition">
+                    リンク断
+                </button>
+                <button id="congestionBtn" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition">
+                    輻輳発生
+                </button>
+                <button id="recoverBtn" class="px-3 py-1.5 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition hidden">
+                    全復旧
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <main class="max-w-7xl w-full mx-auto px-4 py-5 space-y-5 flex-1">
+
+        <!-- データ区分サマリーバー -->
+        <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-slate-900/90 border border-slate-700/80 text-[11px]">
+            <div class="flex flex-wrap items-center gap-4">
+                <span class="flex items-center gap-1.5 text-indigo-200">
+                    <span class="w-2.5 h-2.5 rounded-full bg-indigo-400"></span>
+                    <strong>実データ:</strong> 上部の BGP経路数（RIPEstat API）のみ
+                </span>
+                <span class="flex items-center gap-1.5 text-amber-200">
+                    <span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span>
+                    <strong>疑似データ:</strong> マップ・流量・遅延・ロス率・グラフ・障害テスト
+                </span>
+            </div>
+            <span class="text-slate-400">各パネルのバッジで区分を表示しています</span>
+        </div>
+
+        <!-- 実データパネル (RIPEstat API) -->
+        <section class="glass rounded-2xl p-4 border-indigo-500/50 bg-indigo-950/25 ring-1 ring-indigo-500/20">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-col gap-1">
+                    <div class="flex flex-wrap items-center gap-2.5">
+                        <span class="px-2 py-0.5 rounded-md bg-indigo-500/30 border border-indigo-400/60 text-indigo-200 text-[10px] font-bold tracking-wider uppercase whitespace-nowrap">LIVE 実データ</span>
+                        <h2 class="text-xs sm:text-sm font-bold text-white">KDDI (AS2516) BGP経路数 — RIPEstat API</h2>
+                    </div>
+                    <p class="text-[11px] text-indigo-200/80">観測元: 世界中のBGP観測ルーター（RIPE NCC / RIS）集約 — 特定1拠点ではなく <strong class="text-white">AS2516全体のグローバル合計値</strong></p>
+                </div>
+                <div class="flex flex-wrap items-center gap-3 text-xs">
+                    <span class="text-slate-400 mono text-[11px]">次回自動取得: <strong id="bgpCountdown" class="text-indigo-300">60</strong>s</span>
+                    <span id="bgpUpdatedAt" class="text-slate-400 text-[11px]">未取得</span>
+                    <button id="refreshBgpBtn" class="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold whitespace-nowrap transition">
+                        再取得
+                    </button>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3">
+                <div class="bg-slate-950/60 border border-indigo-500/25 rounded-xl px-3 py-2">
+                    <div class="text-[10px] text-slate-400">IPv4 経路数</div>
+                    <div id="bgpV4" class="text-lg font-bold text-cyan-300 mono mt-0.5">--</div>
+                </div>
+                <div class="bg-slate-950/60 border border-indigo-500/25 rounded-xl px-3 py-2">
+                    <div class="text-[10px] text-slate-400">IPv6 経路数</div>
+                    <div id="bgpV6" class="text-lg font-bold text-purple-300 mono mt-0.5">--</div>
+                </div>
+                <div class="bg-slate-950/60 border border-indigo-500/25 rounded-xl px-3 py-2">
+                    <div class="text-[10px] text-slate-400">合計経路数</div>
+                    <div id="bgpTotal" class="text-lg font-bold text-white mono mt-0.5">--</div>
+                </div>
+                <div class="bg-slate-950/60 border border-indigo-500/25 rounded-xl px-3 py-2">
+                    <div class="text-[10px] text-slate-400">前回比 (障害検知)</div>
+                    <div id="bgpDiff" class="text-lg font-bold text-slate-300 mono mt-0.5">基準計測中</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- NOC イベントログ（上部配置） -->
+        <section class="glass rounded-2xl p-4 border-cyan-500/30 flex flex-col">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                <div class="flex items-center gap-2">
+                    <h3 class="text-sm font-bold text-white">NOC イベントログ（実データ監視・障害通知）</h3>
+                    <span class="px-1.5 py-0.5 rounded bg-indigo-500/25 border border-indigo-400/50 text-indigo-200 text-[9px] font-bold">実データ + テスト</span>
+                </div>
+                <span class="text-[11px] text-slate-400">最新順（最大25件）</span>
+            </div>
+            <div id="eventLog" class="space-y-1.5 text-[11px] mono overflow-y-auto max-h-40 pr-1"></div>
+        </section>
+
+        <!-- KPIカード -->
+        <section class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div class="glass rounded-2xl p-4">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs text-slate-400">総トラフィック量</span>
+                    <span class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[9px] font-bold">疑似データ</span>
+                </div>
+                <div class="flex items-baseline gap-1.5 mt-1.5">
+                    <span id="kpiTotal" class="text-2xl font-bold text-white mono">--</span>
+                    <span class="text-xs text-cyan-400 font-semibold">Tbps</span>
+                </div>
+            </div>
+            <div class="glass rounded-2xl p-4">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs text-slate-400">平均遅延 (RTT)</span>
+                    <span class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[9px] font-bold">疑似データ</span>
+                </div>
+                <div class="flex items-baseline gap-1.5 mt-1.5">
+                    <span id="kpiRtt" class="text-2xl font-bold text-emerald-400 mono">--</span>
+                    <span class="text-xs text-slate-400">ms</span>
+                </div>
+            </div>
+            <div class="glass rounded-2xl p-4">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs text-slate-400">パケットロス率</span>
+                    <span class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[9px] font-bold">疑似データ</span>
+                </div>
+                <div class="flex items-baseline gap-1.5 mt-1.5">
+                    <span id="kpiLoss" class="text-2xl font-bold text-cyan-300 mono">--</span>
+                    <span class="text-xs text-slate-400">%</span>
+                </div>
+            </div>
+            <div class="glass rounded-2xl p-4">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs text-slate-400">ネットワーク状態</span>
+                    <span class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[9px] font-bold">疑似データ</span>
+                </div>
+                <div id="kpiStatus" class="text-lg font-bold text-emerald-400 mt-1.5">正常稼働</div>
+            </div>
+        </section>
+
+        <!-- マップ & グラフ -->
+        <section class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            <!-- トポロジーマップ -->
+            <div class="lg:col-span-2 glass rounded-2xl p-4 flex flex-col">
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <div class="flex items-center gap-2">
+                        <h2 class="text-sm font-bold text-white">KDDI (AS2516) 国内幹線・海底ケーブル トポロジー</h2>
+                        <span class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[9px] font-bold whitespace-nowrap">疑似データ</span>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+                        <span class="flex items-center gap-1"><span class="w-3 h-0.5 bg-sky-400 inline-block"></span>国内幹線</span>
+                        <span class="flex items-center gap-1"><span class="w-3 h-0.5 border-t-2 border-dashed border-purple-400 inline-block"></span>海底ケーブル</span>
+                    </div>
+                </div>
+
+                <div class="relative w-full h-[380px] sm:h-[430px] rounded-xl bg-slate-950/90 border border-slate-800/90 overflow-hidden">
+                    <canvas id="mapCanvas" class="w-full h-full block cursor-pointer"></canvas>
+                </div>
+
+                <!-- 選択中ノード詳細バー（マップ下部に独立配置） -->
+                <div id="nodeDetailBar" class="mt-3 rounded-xl bg-slate-900/90 border border-slate-800 p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div class="flex items-center gap-2.5">
+                        <span id="detailDot" class="w-3 h-3 rounded-full bg-cyan-400 shrink-0"></span>
+                        <div>
+                            <div class="flex items-center gap-2">
+                                <span id="detailName" class="font-bold text-white">東京・大手町 (TYO)</span>
+                                <span id="detailRole" class="px-2 py-0.5 rounded bg-slate-800 text-cyan-300 text-[10px]">Core DC / IX接続</span>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-4 mono text-[11px]">
+                        <span>流量: <strong id="detailTraffic" class="text-white">--</strong> Tbps</span>
+                        <span>遅延: <strong id="detailRtt" class="text-emerald-400">--</strong> ms</span>
+                        <span>状態: <strong id="detailStatus" class="text-emerald-400">正常</strong></span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 右カラム：グラフ -->
+            <div class="space-y-5 flex flex-col">
+                <div class="glass rounded-2xl p-4">
+                    <div class="flex items-center justify-between gap-2 mb-2">
+                        <h3 class="text-sm font-bold text-white">スループット推移 (30秒)</h3>
+                        <span class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[9px] font-bold">疑似データ</span>
+                    </div>
+                    <div class="h-44">
+                        <canvas id="throughputChart"></canvas>
+                    </div>
+                </div>
+
+                <div class="glass rounded-2xl p-4 flex-1 flex flex-col">
+                    <div class="flex items-center justify-between gap-2 mb-2">
+                        <h3 class="text-sm font-bold text-white">トラフィック種別内訳</h3>
+                        <span class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[9px] font-bold">疑似データ</span>
+                    </div>
+                    <div class="h-44 flex items-center justify-center">
+                        <canvas id="typeChart"></canvas>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 下段：拠点一覧（全幅表示） -->
+        <section class="glass rounded-2xl p-4 overflow-hidden">
+            <div class="flex items-center justify-between gap-2 mb-3">
+                <h3 class="text-sm font-bold text-white">拠点別ステータス一覧（全11拠点）</h3>
+                <span class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[9px] font-bold">疑似データ</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead>
+                        <tr class="text-slate-400 border-b border-slate-800 whitespace-nowrap">
+                            <th class="pb-2 pr-3 font-medium">拠点</th>
+                            <th class="pb-2 px-3 font-medium">役割</th>
+                            <th class="pb-2 px-3 font-medium text-right">流量 (Tbps)</th>
+                            <th class="pb-2 px-3 font-medium text-right">遅延 (ms)</th>
+                            <th class="pb-2 pl-3 font-medium text-center">状態</th>
+                        </tr>
+                    </thead>
+                    <tbody id="nodeTableBody" class="divide-y divide-slate-800/70"></tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <script>
+        // ===== 拠点・回線データ (KDDI AS2516 中心・全11拠点) =====
+        const nodes = [
+            { id: 'SPK', name: '札幌', role: 'リージョナルハブ', x: 0.78, y: 0.14, base: 1.4, traffic: 1.4, rtt: 18.2, status: 'normal' },
+            { id: 'SDJ', name: '仙台', role: 'リージョナルハブ', x: 0.76, y: 0.36, base: 1.6, traffic: 1.6, rtt: 9.5, status: 'normal' },
+            { id: 'HIT', name: '茨城・日立', role: '海底ケーブル陸揚げ局', x: 0.79, y: 0.49, base: 2.1, traffic: 2.1, rtt: 5.1, status: 'normal' },
+            { id: 'TYO', name: '東京・大手町', role: 'Core DC / IX接続', x: 0.69, y: 0.56, base: 6.8, traffic: 6.8, rtt: 2.1, status: 'normal' },
+            { id: 'CKR', name: '千葉・千倉', role: '海底ケーブル陸揚げ局', x: 0.78, y: 0.64, base: 2.9, traffic: 2.9, rtt: 4.4, status: 'normal' },
+            { id: 'NGO', name: '名古屋', role: 'リージョナルハブ', x: 0.54, y: 0.59, base: 2.4, traffic: 2.4, rtt: 6.8, status: 'normal' },
+            { id: 'SHM', name: '三重・志摩', role: '海底ケーブル陸揚げ局', x: 0.57, y: 0.71, base: 2.0, traffic: 2.0, rtt: 8.2, status: 'normal' },
+            { id: 'OSA', name: '大阪', role: 'Core DC / IX接続', x: 0.44, y: 0.62, base: 4.7, traffic: 4.7, rtt: 7.4, status: 'normal' },
+            { id: 'HIJ', name: '広島', role: '中国・四国ハブ', x: 0.30, y: 0.61, base: 1.5, traffic: 1.5, rtt: 13.6, status: 'normal' },
+            { id: 'FUK', name: '福岡', role: '九州・アジアゲートウェイ', x: 0.17, y: 0.69, base: 2.8, traffic: 2.8, rtt: 16.5, status: 'normal' },
+            { id: 'OKA', name: '沖縄・那覇', role: '南西海底ケーブル中継', x: 0.16, y: 0.89, base: 1.1, traffic: 1.1, rtt: 29.4, status: 'normal' }
+        ];
+
+        const links = [
+            { from: 'SPK', to: 'SDJ', subsea: false, state: 'normal' },
+            { from: 'SDJ', to: 'TYO', subsea: false, state: 'normal' },
+            { from: 'SDJ', to: 'HIT', subsea: true,  state: 'normal' },
+            { from: 'HIT', to: 'TYO', subsea: false, state: 'normal' },
+            { from: 'TYO', to: 'CKR', subsea: false, state: 'normal' },
+            { from: 'HIT', to: 'CKR', subsea: true,  state: 'normal' },
+            { from: 'TYO', to: 'NGO', subsea: false, state: 'normal' },
+            { from: 'CKR', to: 'SHM', subsea: true,  state: 'normal' },
+            { from: 'NGO', to: 'OSA', subsea: false, state: 'normal' },
+            { from: 'SHM', to: 'OSA', subsea: false, state: 'normal' },
+            { from: 'OSA', to: 'HIJ', subsea: false, state: 'normal' },
+            { from: 'HIJ', to: 'FUK', subsea: false, state: 'normal' },
+            { from: 'FUK', to: 'OKA', subsea: true,  state: 'normal' },
+            { from: 'SHM', to: 'OKA', subsea: true,  state: 'normal' }
+        ];
+
+        let selectedNodeId = 'TYO';
+        let ddosNodeId = null;
+        let downLinkIdx = null;
+        let congestedLinkIdx = null;
+
+        // 実データ (RIPEstat API) 用状態
+        let prevTotalBgp = null;
+        let bgpCountdown = 60;
+
+        // パケットアニメーション
+        const packets = links.map((link, idx) => ({
+            linkIdx: idx,
+            t: Math.random(),
+            dir: Math.random() > 0.5 ? 1 : -1,
+            speed: 0.004 + Math.random() * 0.004
+        }));
+
+        function getNode(id) {
+            return nodes.find(n => n.id === id);
+        }
+
+        function addLog(message, type = 'info') {
+            const logEl = document.getElementById('eventLog');
+            const now = new Date().toLocaleTimeString('ja-JP');
+            const color = type === 'alert' ? 'text-rose-400' : type === 'warn' ? 'text-amber-300' : type === 'real' ? 'text-indigo-300' : 'text-cyan-300';
+            const item = document.createElement('div');
+            item.className = 'p-2 rounded-lg bg-slate-950/60 border border-slate-800/80 leading-relaxed';
+            item.innerHTML = `<span class="text-slate-500">[${now}]</span> <span class="${color}">${message}</span>`;
+            logEl.prepend(item);
+            if (logEl.children.length > 25) logEl.removeChild(logEl.lastChild);
+        }
+
+        // ===== AI監視員 NET-MARIO 制御 =====
+        function setAiState(isAlert, speech) {
+            const bubble = document.getElementById('aiBubble');
+            const dot = document.getElementById('aiStatusDot');
+            const wrap = document.getElementById('aiAvatarWrap');
+            const eyesNormal = document.getElementById('eyesNormal');
+            const eyesAlert = document.getElementById('eyesAlert');
+            const mouthAlert = document.getElementById('mouthAlert');
+            document.getElementById('aiSpeech').textContent = speech;
+
+            if (isAlert) {
+                bubble.classList.remove('border-cyan-400/50');
+                bubble.classList.add('border-rose-500', 'bg-rose-950/90');
+                dot.className = 'w-2 h-2 rounded-full bg-rose-500 animate-ping';
+                wrap.classList.remove('ai-float');
+                wrap.classList.add('ai-shake');
+                eyesNormal.classList.add('hidden');
+                eyesAlert.classList.remove('hidden');
+                mouthAlert.classList.remove('hidden');
+            } else {
+                bubble.classList.add('border-cyan-400/50');
+                bubble.classList.remove('border-rose-500', 'bg-rose-950/90');
+                dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+                wrap.classList.add('ai-float');
+                wrap.classList.remove('ai-shake');
+                eyesNormal.classList.remove('hidden');
+                eyesAlert.classList.add('hidden');
+                mouthAlert.classList.add('hidden');
+            }
+        }
+
+        function showToast(title, message) {
+            document.getElementById('toastTitle').textContent = title;
+            document.getElementById('toastMessage').textContent = message;
+            document.getElementById('alertToast').classList.remove('hidden');
+        }
+
+        // ===== 実データ取得 (RIPEstat API) =====
+        async function fetchRealBgpData() {
+            bgpCountdown = 60;
+            document.getElementById('bgpCountdown').textContent = bgpCountdown;
+            try {
+                const res = await fetch('https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS2516');
+                if (!res.ok) throw new Error('API Error');
+                const json = await res.json();
+                const prefixes = json.data?.prefixes || [];
+                let v4 = 0, v6 = 0;
+                prefixes.forEach(p => {
+                    if (p.prefix && p.prefix.includes(':')) v6++;
+                    else v4++;
+                });
+                const total = v4 + v6;
+                document.getElementById('bgpV4').textContent = v4.toLocaleString();
+                document.getElementById('bgpV6').textContent = v6.toLocaleString();
+                document.getElementById('bgpTotal').textContent = total.toLocaleString();
+                document.getElementById('bgpUpdatedAt').textContent = `最終更新: ${new Date().toLocaleTimeString('ja-JP')}`;
+
+                const diffEl = document.getElementById('bgpDiff');
+                if (prevTotalBgp === null) {
+                    diffEl.textContent = '±0 (基準値)';
+                    diffEl.className = 'text-lg font-bold text-slate-300 mono mt-0.5';
+                    addLog(`[実データ] AS2516 経路数を取得 (合計: ${total.toLocaleString()}件 / IPv4: ${v4.toLocaleString()}, IPv6: ${v6.toLocaleString()})`, 'real');
+                    if (!ddosNodeId && downLinkIdx === null && congestedLinkIdx === null) {
+                        setAiState(false, `実データ取得完了！AS2516の合計経路数は ${total.toLocaleString()} 件だぞ！`);
+                    }
+                } else {
+                    const diff = total - prevTotalBgp;
+                    if (diff < 0) {
+                        diffEl.textContent = `${diff.toLocaleString()} 件`;
+                        diffEl.className = 'text-lg font-bold text-rose-400 mono mt-0.5';
+                        const msg = `実データ異常検知！AS2516のBGP経路数が前回比 ${diff} 件減少しました（障害・経路断の可能性）！`;
+                        addLog(`[実データ警告] ${msg}`, 'alert');
+                        setAiState(true, `マンマミーア！実データの経路数が ${diff} 件減ったぞ！障害に注意だ！`);
+                        showToast('実データ異常検知 (BGP経路数減少)', msg);
+                    } else if (diff > 0) {
+                        diffEl.textContent = `+${diff.toLocaleString()} 件`;
+                        diffEl.className = 'text-lg font-bold text-emerald-400 mono mt-0.5';
+                        addLog(`[実データ] AS2516 経路数が前回比 +${diff} 件増加 (合計: ${total.toLocaleString()}件)`, 'real');
+                    } else {
+                        diffEl.textContent = '±0 件 (安定)';
+                        diffEl.className = 'text-lg font-bold text-emerald-400 mono mt-0.5';
+                        addLog(`[実データ] AS2516 経路数は安定 (±0 / 合計: ${total.toLocaleString()}件)`, 'real');
+                    }
+                }
+                prevTotalBgp = total;
+            } catch (e) {
+                document.getElementById('bgpUpdatedAt').textContent = '取得失敗（再試行待ち）';
+                addLog('[実データ] RIPEstat API への接続に失敗しました', 'warn');
+            }
+        }
+
+        // ===== Canvas 描画 =====
+        const canvas = document.getElementById('mapCanvas');
+        const ctx = canvas.getContext('2d');
+
+        function resizeCanvas() {
+            const rect = canvas.parentElement.getBoundingClientRect();
+            canvas.width = rect.width * window.devicePixelRatio;
+            canvas.height = rect.height * window.devicePixelRatio;
+            ctx.setTransform(window.devicePixelRatio, 0, 0, window.devicePixelRatio, 0, 0);
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        function drawMap() {
+            const w = canvas.width / window.devicePixelRatio;
+            const h = canvas.height / window.devicePixelRatio;
+            ctx.clearRect(0, 0, w, h);
+
+            // 背景グリッド
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.06)';
+            ctx.lineWidth = 1;
+            for (let x = 0; x < w; x += 40) {
+                ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+            }
+            for (let y = 0; y < h; y += 40) {
+                ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+            }
+
+            // リンク描画
+            links.forEach((link, idx) => {
+                const a = getNode(link.from);
+                const b = getNode(link.to);
+                const x1 = a.x * w, y1 = a.y * h;
+                const x2 = b.x * w, y2 = b.y * h;
+
+                ctx.save();
+                ctx.beginPath();
+                if (link.state === 'down') {
+                    ctx.setLineDash([4, 6]);
+                    ctx.strokeStyle = '#64748b';
+                    ctx.lineWidth = 2.5;
+                } else if (link.state === 'congested') {
+                    ctx.strokeStyle = '#f59e0b';
+                    ctx.lineWidth = 4;
+                } else if (ddosNodeId && (link.from === ddosNodeId || link.to === ddosNodeId)) {
+                    ctx.strokeStyle = 'rgba(244, 63, 94, 0.85)';
+                    ctx.lineWidth = 3.5;
+                } else if (link.subsea) {
+                    ctx.setLineDash([6, 5]);
+                    ctx.strokeStyle = 'rgba(192, 132, 252, 0.65)';
+                    ctx.lineWidth = 2;
+                } else {
+                    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+                    ctx.lineWidth = 2;
+                }
+                ctx.moveTo(x1, y1);
+                ctx.lineTo(x2, y2);
+                ctx.stroke();
+                ctx.restore();
+
+                // リンク断の × マーク
+                if (link.state === 'down') {
+                    const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+                    ctx.fillStyle = '#0f172a';
+                    ctx.beginPath(); ctx.arc(mx, my, 9, 0, Math.PI * 2); ctx.fill();
+                    ctx.strokeStyle = '#ef4444';
+                    ctx.lineWidth = 2.5;
+                    ctx.beginPath();
+                    ctx.moveTo(mx - 5, my - 5); ctx.lineTo(mx + 5, my + 5);
+                    ctx.moveTo(mx + 5, my - 5); ctx.lineTo(mx - 5, my + 5);
+                    ctx.stroke();
+                }
+            });
+
+            // パケット描画
+            packets.forEach(p => {
+                const link = links[p.linkIdx];
+                if (link.state === 'down') return;
+                const a = getNode(link.from);
+                const b = getNode(link.to);
+                const isDdos = ddosNodeId && (link.from === ddosNodeId || link.to === ddosNodeId);
+                const mult = isDdos ? 2.4 : link.state === 'congested' ? 0.35 : 1;
+                p.t += p.speed * p.dir * mult;
+                if (p.t > 1) { p.t = 1; p.dir = -1; }
+                if (p.t < 0) { p.t = 0; p.dir = 1; }
+                const px = (a.x + (b.x - a.x) * p.t) * w;
+                const py = (a.y + (b.y - a.y) * p.t) * h;
+
+                ctx.beginPath();
+                ctx.arc(px, py, isDdos ? 4 : 3, 0, Math.PI * 2);
+                ctx.fillStyle = isDdos ? '#fb7185' : link.state === 'congested' ? '#fbbf24' : link.subsea ? '#d8b4fe' : '#38bdf8';
+                ctx.fill();
+            });
+
+            // ノード描画
+            const pulse = (Math.sin(Date.now() / 220) + 1) / 2;
+            nodes.forEach(n => {
+                const x = n.x * w, y = n.y * h;
+                const isSelected = n.id === selectedNodeId;
+                const isDdos = n.status === 'ddos';
+
+                if (isDdos || isSelected) {
+                    ctx.beginPath();
+                    ctx.arc(x, y, 12 + pulse * 8, 0, Math.PI * 2);
+                    ctx.fillStyle = isDdos ? 'rgba(244, 63, 94, 0.28)' : 'rgba(56, 189, 248, 0.22)';
+                    ctx.fill();
+                }
+
+                ctx.beginPath();
+                ctx.arc(x, y, isSelected ? 8 : 6.5, 0, Math.PI * 2);
+                ctx.fillStyle = isDdos ? '#f43f5e' : n.status === 'warn' ? '#f59e0b' : '#0ea5e9';
+                ctx.fill();
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = isSelected ? '#ffffff' : '#0f172a';
+                ctx.stroke();
+
+                ctx.font = 'bold 11px "Noto Sans JP", sans-serif';
+                ctx.fillStyle = '#f8fafc';
+                ctx.textAlign = 'center';
+                ctx.fillText(n.name, x, y - 13);
+            });
+
+            requestAnimationFrame(drawMap);
+        }
+
+        // ノードクリック選択
+        canvas.addEventListener('click', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const mx = e.clientX - rect.left;
+            const my = e.clientY - rect.top;
+            let hit = null, minDist = 24;
+            nodes.forEach(n => {
+                const d = Math.hypot(mx - n.x * rect.width, my - n.y * rect.height);
+                if (d < minDist) { minDist = d; hit = n; }
+            });
+            if (hit) {
+                selectedNodeId = hit.id;
+                updateNodeDetail();
+                updateTable();
+            }
+        });
+
+        // ===== チャート =====
+        const labels = Array.from({ length: 30 }, (_, i) => `-${29 - i}s`);
+        const throughputData = Array.from({ length: 30 }, () => 28 + Math.random() * 2);
+        const throughputChart = new Chart(document.getElementById('throughputChart'), {
+            type: 'line',
+            data: {
+                labels,
+                datasets: [{
+                    label: 'Tbps',
+                    data: throughputData,
+                    borderColor: '#38bdf8',
+                    backgroundColor: 'rgba(56, 189, 248, 0.12)',
+                    borderWidth: 2,
+                    fill: true,
+                    tension: 0.35,
+                    pointRadius: 0
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { display: false } },
+                scales: {
+                    x: { ticks: { color: '#64748b', maxTicksLimit: 6, font: { size: 10 } }, grid: { display: false } },
+                    y: { ticks: { color: '#64748b', font: { size: 10 } }, grid: { color: 'rgba(148,163,184,0.1)' } }
+                }
+            }
+        });
+
+        const typeChart = new Chart(document.getElementById('typeChart'), {
+            type: 'doughnut',
+            data: {
+                labels: ['動画配信', 'Web/SNS', 'クラウド', 'ゲーム/他'],
+                datasets: [{
+                    data: [44, 26, 19, 11],
+                    backgroundColor: ['#38bdf8', '#818cf8', '#34d399', '#fbbf24'],
+                    borderWidth: 0
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { position: 'right', labels: { color: '#cbd5e1', font: { size: 11 }, boxWidth: 10 } }
+                }
+            }
+        });
+
+        // ===== UI更新 =====
+        function updateNodeDetail() {
+            const n = getNode(selectedNodeId);
+            document.getElementById('detailName').textContent = `${n.name} (${n.id})`;
+            document.getElementById('detailRole').textContent = n.role;
+            document.getElementById('detailTraffic').textContent = n.traffic.toFixed(2);
+            document.getElementById('detailRtt').textContent = n.rtt.toFixed(1);
+            const st = document.getElementById('detailStatus');
+            const dot = document.getElementById('detailDot');
+            if (n.status === 'ddos') {
+                st.textContent = 'DDoS異常'; st.className = 'text-rose-400'; dot.className = 'w-3 h-3 rounded-full bg-rose-500 shrink-0';
+            } else if (n.status === 'warn') {
+                st.textContent = '遅延/警戒'; st.className = 'text-amber-400'; dot.className = 'w-3 h-3 rounded-full bg-amber-400 shrink-0';
+            } else {
+                st.textContent = '正常'; st.className = 'text-emerald-400'; dot.className = 'w-3 h-3 rounded-full bg-cyan-400 shrink-0';
+            }
+        }
+
+        function updateTable() {
+            const tbody = document.getElementById('nodeTableBody');
+            tbody.innerHTML = nodes.map(n => {
+                const badge = n.status === 'ddos'
+                    ? '<span class="inline-block whitespace-nowrap px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[10px] font-bold">DDoS</span>'
+                    : n.status === 'warn'
+                    ? '<span class="inline-block whitespace-nowrap px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold">警戒</span>'
+                    : '<span class="inline-block whitespace-nowrap px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-bold">正常</span>';
+                return `
+                    <tr onclick="selectedNodeId='${n.id}';updateNodeDetail();updateTable();" class="cursor-pointer hover:bg-slate-800/60 ${n.id === selectedNodeId ? 'bg-slate-800/40' : ''}">
+                        <td class="py-2 pr-3 font-semibold text-white whitespace-nowrap">${n.name} <span class="text-slate-500 text-[10px] mono">${n.id}</span></td>
+                        <td class="py-2 px-3 text-slate-400 whitespace-nowrap">${n.role}</td>
+                        <td class="py-2 px-3 text-right mono text-cyan-300 whitespace-nowrap">${n.traffic.toFixed(2)}</td>
+                        <td class="py-2 px-3 text-right mono text-slate-200 whitespace-nowrap">${n.rtt.toFixed(1)}</td>
+                        <td class="py-2 pl-3 text-center whitespace-nowrap">${badge}</td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        function syncButtons() {
+            const hasFault = ddosNodeId !== null || downLinkIdx !== null || congestedLinkIdx !== null;
+            document.getElementById('recoverBtn').classList.toggle('hidden', !hasFault);
+        }
+
+        function tickSimulation() {
+            let total = 0, rttSum = 0, loss = 0.02;
+            const downLink = downLinkIdx !== null ? links[downLinkIdx] : null;
+            const congLink = congestedLinkIdx !== null ? links[congestedLinkIdx] : null;
+
+            nodes.forEach(n => {
+                n.status = 'normal';
+                let t = n.base * (0.94 + Math.random() * 0.12);
+                let r = (n.id === 'OKA' ? 29 : n.id === 'SPK' ? 18 : 6) + Math.random() * 2;
+                if (n.id === ddosNodeId) {
+                    n.status = 'ddos';
+                    t *= 2.8;
+                    r += 38;
+                    loss += 4.2;
+                }
+                if (downLink && (n.id === downLink.from || n.id === downLink.to)) {
+                    if (n.status === 'normal') n.status = 'warn';
+                    r += 24;
+                    loss += 2.1;
+                }
+                if (congLink && (n.id === congLink.from || n.id === congLink.to)) {
+                    if (n.status === 'normal') n.status = 'warn';
+                    t *= 1.35;
+                    r += 16;
+                    loss += 0.9;
+                }
+                n.traffic = t;
+                n.rtt = r;
+                total += t;
+                rttSum += r;
+            });
+
+            document.getElementById('kpiTotal').textContent = total.toFixed(1);
+            document.getElementById('kpiRtt').textContent = (rttSum / nodes.length).toFixed(1);
+            document.getElementById('kpiLoss').textContent = loss.toFixed(2);
+            const kpiSt = document.getElementById('kpiStatus');
+            if (ddosNodeId) {
+                kpiSt.textContent = '異常 (DDoS)'; kpiSt.className = 'text-lg font-bold text-rose-400 mt-1.5';
+            } else if (downLinkIdx !== null || congestedLinkIdx !== null) {
+                kpiSt.textContent = '警戒 (回線障害)'; kpiSt.className = 'text-lg font-bold text-amber-400 mt-1.5';
+            } else {
+                kpiSt.textContent = '正常稼働'; kpiSt.className = 'text-lg font-bold text-emerald-400 mt-1.5';
+            }
+
+            throughputData.push(total);
+            throughputData.shift();
+            throughputChart.data.datasets[0].borderColor = ddosNodeId ? '#fb7185' : (downLinkIdx !== null || congestedLinkIdx !== null) ? '#fbbf24' : '#38bdf8';
+            throughputChart.update('none');
+
+            updateNodeDetail();
+            updateTable();
+
+            // 60秒カウントダウン
+            bgpCountdown--;
+            if (bgpCountdown <= 0) {
+                fetchRealBgpData();
+            } else {
+                document.getElementById('bgpCountdown').textContent = bgpCountdown;
+            }
+        }
+
+        // ===== 障害テスト & 復旧 =====
+        function triggerDdos() {
+            const target = nodes[Math.floor(Math.random() * nodes.length)];
+            ddosNodeId = target.id;
+            selectedNodeId = target.id;
+            const msg = `${target.name} (${target.id}) 宛に疑似DDoSスパイクを検知しました！`;
+            addLog(`[テスト] ${msg}`, 'alert');
+            setAiState(true, `緊急事態だ！${target.name} でDDoSスパイク検知！`);
+            showToast('DDoSスパイク検知 (テスト)', msg);
+            syncButtons();
+        }
+
+        function triggerLinkDown() {
+            if (downLinkIdx !== null) links[downLinkIdx].state = 'normal';
+            downLinkIdx = Math.floor(Math.random() * links.length);
+            links[downLinkIdx].state = 'down';
+            const l = links[downLinkIdx];
+            const msg = `${getNode(l.from).name} ↔ ${getNode(l.to).name} 間で疑似リンク断が発生しました！`;
+            addLog(`[テスト] ${msg}`, 'alert');
+            setAiState(true, `オーノー！${getNode(l.from).name}〜${getNode(l.to).name} の回線が切れたぞ！`);
+            showToast('リンク断検知 (テスト)', msg);
+            syncButtons();
+        }
+
+        function triggerCongestion() {
+            if (congestedLinkIdx !== null) links[congestedLinkIdx].state = 'normal';
+            congestedLinkIdx = Math.floor(Math.random() * links.length);
+            links[congestedLinkIdx].state = 'congested';
+            const l = links[congestedLinkIdx];
+            const msg = `${getNode(l.from).name} ↔ ${getNode(l.to).name} 間で疑似輻輳（渋滞）が発生しています！`;
+            addLog(`[テスト] ${msg}`, 'warn');
+            setAiState(true, `${getNode(l.from).name}〜${getNode(l.to).name} が大渋滞（輻輳）だぞ！`);
+            showToast('輻輳検知 (テスト)', msg);
+            syncButtons();
+        }
+
+        function recoverAll() {
+            ddosNodeId = null;
+            links.forEach(l => l.state = 'normal');
+            downLinkIdx = null;
+            congestedLinkIdx = null;
+            document.getElementById('alertToast').classList.add('hidden');
+            addLog('[復旧] すべての障害テストを解除し、通常状態に復旧しました。', 'info');
+            setAiState(false, 'やったー！全回線バッチリ復旧したぞ！');
+            syncButtons();
+        }
+
+        // ===== イベント紐付け =====
+        document.getElementById('ddosBtn').addEventListener('click', triggerDdos);
+        document.getElementById('linkDownBtn').addEventListener('click', triggerLinkDown);
+        document.getElementById('congestionBtn').addEventListener('click', triggerCongestion);
+        document.getElementById('recoverBtn').addEventListener('click', recoverAll);
+        document.getElementById('aiFixBtn').addEventListener('click', recoverAll);
+        document.getElementById('closeToastBtn').addEventListener('click', () => document.getElementById('alertToast').classList.add('hidden'));
+        document.getElementById('toastIgnoreBtn').addEventListener('click', () => document.getElementById('alertToast').classList.add('hidden'));
+        document.getElementById('refreshBgpBtn').addEventListener('click', fetchRealBgpData);
+
+        const specModal = document.getElementById('specModal');
+        document.getElementById('specBtn').addEventListener('click', () => { specModal.classList.remove('hidden'); specModal.classList.add('flex'); });
+        const closeSpec = () => { specModal.classList.add('hidden'); specModal.classList.remove('flex'); };
+        document.getElementById('closeSpecBtn').addEventListener('click', closeSpec);
+        document.getElementById('closeSpecFooterBtn').addEventListener('click', closeSpec);
+        specModal.addEventListener('click', (e) => { if (e.target === specModal) closeSpec(); });
+
+        document.getElementById('aiAvatarWrap').addEventListener('click', () => {
+            if (ddosNodeId || downLinkIdx !== null || congestedLinkIdx !== null) {
+                setAiState(true, '今アラートが出ているぞ！右上の「全復旧」か通知ボタンで直そう！');
+            } else {
+                setAiState(false, '全11拠点チェックOK！実データも60秒ごとに見張ってるぞ！');
+            }
+        });
+
+        // 起動
+        addLog('KDDI (AS2516) 監視ダッシュボードを起動しました。', 'info');
+        drawMap();
+        tickSimulation();
+        fetchRealBgpData();
+        setInterval(tickSimulation, 1000);
+    </script>
+</body>
+</html>
